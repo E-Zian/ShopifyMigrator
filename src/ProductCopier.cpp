@@ -86,6 +86,9 @@ CopySummary ProductCopier::run(const QStringList &productIds) {
         }
         step("Linking related items…");
         finishDeferred();
+        if (!m_unpublished.isEmpty())
+            step("Publishing to sales channels…");
+        publishSaved();
         step("Waiting for Shopify to process the images…");
         verifyMedia();
     } catch (const Cancelled &) {
@@ -96,6 +99,9 @@ CopySummary ProductCopier::run(const QStringList &productIds) {
     for (const Deferred &d : std::as_const(m_deferred))
         log(LogLevel::Warning, d.label + ": metafield " + d.ns + "." + d.key + " was not linked because the copy stopped early.");
     m_deferred.clear();
+    for (const auto &[id, title] : std::as_const(m_unpublished))
+        log(LogLevel::Warning, title + ": was not published to its sales channels because the copy stopped early.");
+    m_unpublished.clear();
     m_summary.notStarted = int(productIds.size()) - m_summary.created - m_summary.updated - m_summary.skipped - m_summary.failed;
     return m_summary;
 }
@@ -132,6 +138,8 @@ ProductCopier::Outcome ProductCopier::copyProduct(const QString &sourceId) {
     }
     m_resolved[sourceId] = targetId;
     m_saved.append({targetId, title});
+    if (!m_options.channels.isEmpty())
+        m_unpublished.append({targetId, title});
 
     if (product["descriptionHtml"].toString().contains("cdn.shopify.com"))
         log(LogLevel::Warning, title + ": the description shows images hosted by " + m_source.store().name
@@ -482,6 +490,31 @@ void ProductCopier::finishDeferred() {
             log(LogLevel::Warning, d.label + ": metafield " + name + " was not copied. " + e.text());
         }
         m_deferred.removeFirst();
+    }
+}
+
+// Shopify leaves products made through its API out of every sales channel.
+void ProductCopier::publishSaved() {
+    while (!m_unpublished.isEmpty()) {
+        const auto [id, title] = m_unpublished.first();
+        QStringList published;
+        // One channel at a time, so that a channel that refuses does not block the others.
+        for (const SalesChannel &channel : std::as_const(m_options.channels)) {
+            try {
+                const QJsonObject input{{"publicationId", channel.id}};
+                const QJsonValue payload = m_target.run(kPublish, {{"id", id}, {"input", QJsonArray{input}}})["publishablePublish"];
+                if (const QString error = userErrors(payload); !error.isEmpty())
+                    throw ApiError(error);
+                published << channel.name;
+            } catch (const ApiError &e) {
+                if (e.fatal)
+                    throw;
+                log(LogLevel::Warning, title + ": was not published to " + channel.name + ". " + e.text());
+            }
+        }
+        if (!published.isEmpty())
+            log(LogLevel::Info, title + ": published to " + published.join(", ") + ".");
+        m_unpublished.removeFirst();
     }
 }
 

@@ -9,6 +9,7 @@ Do this once for each store.
 1. In the [Shopify Dev Dashboard](https://dev.shopify.com/dashboard), create an app and give it these access scopes:
    `write_products, write_files, read_metaobjects, read_metaobject_definitions, read_content`.
    To set stock quantities in a store, also give it `write_inventory` and `read_locations`.
+   To publish products to a store's sales channels, also give it `write_publications`.
    A store you only copy *from* can use `read_products` and `read_files` instead of the two `write_` scopes.
 2. Install the app on the store. The app and the store must belong to the same Shopify organization.
 3. Copy the Client ID and Client secret from the app's settings.
@@ -44,7 +45,11 @@ Text, SEO, tags, category, options, variants, prices, costs, SKUs, barcodes, wei
   you change it) at the target location you choose. Variants that do not track quantity are left alone, and products
   that already exist keep their own stock.
 
-Not copied: the source's own stock quantities, sales channels, markets and translations, selling plans, bundle contents, reviews,
+- Copied products are in no sales channel, so checkout links to them do not work, unless you tick **Publish to** and choose
+  the target store's channels. That also publishes existing products when they are updated. A draft only becomes available
+  there once it is active.
+
+Not copied: the source's own stock quantities, its choice of sales channels, markets and translations, selling plans, bundle contents, reviews,
 orders, collections or metaobjects themselves, and metafields that belong to other apps.
 
 ## Build

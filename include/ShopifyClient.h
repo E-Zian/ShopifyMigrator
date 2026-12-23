@@ -29,6 +29,7 @@ QJsonValue at(const QJsonValue &value, const QString &path);
 // Which of the `needed` permissions are missing from a ShopInfo answer. A write_ permission includes reading.
 QStringList missingScopes(const QJsonObject &shopInfo, const QStringList &needed);
 inline const QStringList kStockScopes{"write_inventory", "read_locations"};
+inline const QStringList kPublishScopes{"write_publications"};
 
 // Blocking client for one store. Create and use it on a single worker thread.
 class ShopifyClient {

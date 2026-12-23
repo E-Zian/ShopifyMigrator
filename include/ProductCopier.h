@@ -11,11 +11,16 @@ struct CopySummary {
     int created = 0, updated = 0, skipped = 0, failed = 0, notStarted = 0, warnings = 0;
 };
 
+struct SalesChannel {
+    QString id, name;
+};
+
 struct CopyOptions {
     bool updateExisting = false; // otherwise products that already exist are skipped
     bool setActive = false;      // otherwise new products are drafts and existing ones keep their status
     QString stockLocationId;     // in the target store; when set, every variant of a new product gets stockQuantity
     int stockQuantity = 0;
+    QList<SalesChannel> channels; // in the target store; copied and updated products are published to them
 };
 
 // Copies products from one store to another.
@@ -57,6 +62,7 @@ private:
     QString saveProduct(QJsonObject input, const QString &existingId, const QString &label);
     QJsonArray variantMetafields(ShopifyClient &client, const QJsonValue &variant);
     void finishDeferred();
+    void publishSaved();
     void verifyMedia();
     void compareCurrencies();
 
@@ -88,4 +94,5 @@ private:
     QHash<QString, bool> m_preparedDefinitions;
     QList<Deferred> m_deferred;
     QList<QPair<QString, QString>> m_saved; // target product id, title
+    QList<QPair<QString, QString>> m_unpublished; // like m_saved, until they are in every chosen channel
 };

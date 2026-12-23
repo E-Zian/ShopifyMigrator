@@ -19,6 +19,19 @@ query Locations($after: String) {
 }
 )gql";
 
+// `name` is deprecated, but its replacement (the catalog's title) needs a second object just for the same text.
+inline constexpr auto kChannels = R"gql(
+query Channels($after: String) {
+  publications(first: 100, after: $after, catalogType: APP) { nodes { id name } pageInfo { hasNextPage endCursor } }
+}
+)gql";
+
+inline constexpr auto kPublish = R"gql(
+mutation Publish($id: ID!, $input: [PublicationInput!]!) {
+  publishablePublish(id: $id, input: $input) { userErrors { field message } }
+}
+)gql";
+
 inline constexpr auto kProductList = R"gql(
 query ProductList($query: String, $after: String) {
   products(first: 50, after: $after, query: $query, sortKey: UPDATED_AT, reverse: true) {

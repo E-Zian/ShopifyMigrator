@@ -29,6 +29,8 @@ QString describeAccess(const QJsonObject &data) {
     text += to.isEmpty() ? "\nReady to copy to." : "\nTo copy to it, add: " + to.join(", ");
     if (const QStringList stock = missingScopes(data, kStockScopes); !stock.isEmpty())
         text += "\nOnly to set stock in it, also add: " + stock.join(", ");
+    if (const QStringList publish = missingScopes(data, kPublishScopes); !publish.isEmpty())
+        text += "\nOnly to publish to its sales channels, also add: " + publish.join(", ");
     return text;
 }
 

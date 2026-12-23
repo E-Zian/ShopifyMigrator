@@ -8,6 +8,7 @@
 #include <QHeaderView>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMenu>
 #include <QMessageBox>
 #include <QNetworkReply>
 #include <QPainter>
@@ -19,12 +20,20 @@
 #include <QSplitter>
 #include <QTreeWidget>
 #include <QVBoxLayout>
+#include <QWidgetAction>
 
 namespace {
 
 constexpr int kThumbnail = 56;
 enum Column { Title, Status, Variants, Vendor };
 enum Role { IdRole = Qt::UserRole, ImageRole };
+
+QString channelNames(const QList<SalesChannel> &channels) {
+    QStringList names;
+    for (const SalesChannel &channel : channels)
+        names << channel.name;
+    return names.join(", ");
+}
 
 QIcon thumbnail(const QPixmap &image) {
     QPixmap canvas(kThumbnail * 2, kThumbnail * 2); // twice the size, so it stays sharp on scaled displays
@@ -116,14 +125,27 @@ MainWindow::MainWindow(StoreRepository repository) : m_repository(std::move(repo
     m_location->setPlaceholderText("Choose a location");
     m_location->setAccessibleName("Location that receives the stock");
     m_location->setMinimumWidth(220);
-    m_stockStatus = new QLabel;
-    m_stockStatus->setWordWrap(true);
+    m_locationList.status = new QLabel;
+    m_locationList.status->setWordWrap(true);
     auto *stock = new QHBoxLayout;
     stock->addWidget(m_stock);
     stock->addWidget(m_quantity);
     stock->addWidget(m_locationLabel);
     stock->addWidget(m_location);
-    stock->addWidget(m_stockStatus, 1);
+    stock->addWidget(m_locationList.status, 1);
+
+    m_publish = new QCheckBox("Pu&blish to");
+    m_publish->setToolTip("Without this, copied products are in no sales channel, so checkout links to them do not work.");
+    m_channelMenu = new QMenu(this);
+    m_channelButton = new QPushButton;
+    m_channelButton->setMenu(m_channelMenu);
+    m_channelButton->setAccessibleName("Sales channels to publish to");
+    m_channelList.status = new QLabel;
+    m_channelList.status->setWordWrap(true);
+    auto *publish = new QHBoxLayout;
+    publish->addWidget(m_publish);
+    publish->addWidget(m_channelButton);
+    publish->addWidget(m_channelList.status, 1);
 
     m_copy = new QPushButton;
     m_copy->setDefault(true);
@@ -150,6 +172,7 @@ MainWindow::MainWindow(StoreRepository repository) : m_repository(std::move(repo
     topLayout->addWidget(m_products, 1);
     topLayout->addLayout(listBar);
     topLayout->addLayout(stock);
+    topLayout->addLayout(publish);
     topLayout->addLayout(actions);
     auto *bottom = new QWidget;
     auto *bottomLayout = new QVBoxLayout(bottom);
@@ -166,8 +189,9 @@ MainWindow::MainWindow(StoreRepository repository) : m_repository(std::move(repo
 
     connect(m_manage, &QPushButton::clicked, this, &MainWindow::manageStores);
     connect(m_from, &QComboBox::currentIndexChanged, this, &MainWindow::storesChanged);
-    connect(m_to, &QComboBox::currentIndexChanged, this, &MainWindow::loadLocations);
+    connect(m_to, &QComboBox::currentIndexChanged, this, &MainWindow::loadTargetLists);
     connect(m_stock, &QCheckBox::toggled, this, &MainWindow::loadLocations);
+    connect(m_publish, &QCheckBox::toggled, this, &MainWindow::loadChannels);
     connect(m_location, &QComboBox::currentIndexChanged, this, &MainWindow::updateControls);
     connect(m_swap, &QPushButton::clicked, this, [this] {
         const int from = m_from->currentIndex(), to = m_to->currentIndex();
@@ -213,8 +237,9 @@ MainWindow::MainWindow(StoreRepository repository) : m_repository(std::move(repo
 MainWindow::~MainWindow() {
     if (m_loadCancel)
         *m_loadCancel = true;
-    if (m_locationCancel)
-        *m_locationCancel = true;
+    for (const TargetList *list : {&m_locationList, &m_channelList})
+        if (list->cancel)
+            *list->cancel = true;
     if (m_copyCancel)
         *m_copyCancel = true;
     for (QThread *thread : std::as_const(m_threads)) {
@@ -260,7 +285,7 @@ void MainWindow::setStores(const QList<Store> &stores) {
         m_to->setCurrentIndex(previous >= 0 ? previous : std::min<int>(1, int(stores.size()) - 1));
     }
     storesChanged();
-    loadLocations();
+    loadTargetLists();
 }
 
 void MainWindow::manageStores() {
@@ -339,46 +364,97 @@ void MainWindow::loadProducts(bool nextPage) {
     });
 }
 
-// Lists the target store's locations while the stock option is on.
-void MainWindow::loadLocations() {
-    if (m_locationCancel)
-        *m_locationCancel = true;
-    const int number = ++m_locationNumber;
-    m_location->clear();
-    m_stockStatus->clear();
+void MainWindow::loadTargetLists() {
+    loadLocations();
+    loadChannels();
+}
+
+void MainWindow::loadTargetList(TargetList &list, bool wanted, const QStringList &scopes, const char *query, const QString &path,
+                                const QString &noun, std::function<void(const QJsonArray &)> show) {
+    if (list.cancel)
+        *list.cancel = true;
+    const int number = ++list.number;
+    list.status->clear();
     const Store *to = selectedStore(m_to);
-    if (m_stock->isChecked() && to) {
-        m_stockStatus->setText("Loading locations…");
-        m_locationCancel = std::make_shared<std::atomic<bool>>(false);
-        startThread([this, store = *to, cancel = m_locationCancel, number] {
-            QJsonArray locations;
-            QString problem;
-            try {
-                ShopifyClient client(store, cancel);
-                const QStringList missing = missingScopes(client.run(kShopInfo), kStockScopes);
-                if (missing.isEmpty())
-                    locations = client.runAll(kLocations, {}, "locations");
-                else
-                    problem = store.name + " needs this permission first: " + missing.join(", ");
-            } catch (const ApiError &e) {
-                problem = e.text();
-            } catch (const Cancelled &) {
+    if (!wanted || !to)
+        return;
+    list.status->setText("Loading " + noun + "s…");
+    list.cancel = std::make_shared<std::atomic<bool>>(false);
+    startThread([this, &list, store = *to, cancel = list.cancel, number, scopes, query, path, noun, show] {
+        QJsonArray items;
+        QString problem;
+        try {
+            ShopifyClient client(store, cancel);
+            const QStringList missing = missingScopes(client.run(kShopInfo), scopes);
+            if (missing.isEmpty())
+                items = client.runAll(query, {}, path);
+            else
+                problem = store.name + " needs this permission first: " + missing.join(", ");
+        } catch (const ApiError &e) {
+            problem = e.text();
+        } catch (const Cancelled &) {
+            return;
+        }
+        if (problem.isEmpty() && items.isEmpty())
+            problem = store.name + " has no active " + noun + ".";
+        QMetaObject::invokeMethod(this, [this, &list, items, problem, number, show] {
+            if (number != list.number)
                 return;
-            }
-            if (problem.isEmpty() && locations.isEmpty())
-                problem = store.name + " has no active location.";
-            QMetaObject::invokeMethod(this, [this, locations, problem, number] {
-                if (number != m_locationNumber)
-                    return;
-                m_stockStatus->setText(problem);
-                for (const QJsonValue &location : locations)
-                    m_location->addItem(location["name"].toString(), location["id"].toString());
-                m_location->setCurrentIndex(locations.size() == 1 ? 0 : -1); // with several, the user decides
-                updateControls();
-            });
+            list.status->setText(problem);
+            show(items);
+            updateControls();
         });
-    }
+    });
+}
+
+void MainWindow::loadLocations() {
+    m_location->clear();
+    loadTargetList(m_locationList, m_stock->isChecked(), kStockScopes, kLocations, "locations", "location", [this](const QJsonArray &locations) {
+        for (const QJsonValue &location : locations)
+            m_location->addItem(location["name"].toString(), location["id"].toString());
+        m_location->setCurrentIndex(locations.size() == 1 ? 0 : -1); // with several, the user decides
+    });
     updateControls();
+}
+
+void MainWindow::loadChannels() {
+    showChannels({});
+    loadTargetList(m_channelList, m_publish->isChecked(), kPublishScopes, kChannels, "publications", "sales channel",
+                   [this](const QJsonArray &channels) { showChannels(channels); });
+    updateControls();
+}
+
+void MainWindow::showChannels(const QJsonArray &channels) {
+    m_channels.clear();
+    m_channelMenu->clear();
+    for (const QJsonValue &channel : channels) {
+        const QString name = channel["name"].toString();
+        const auto index = m_channels.size();
+        m_channels.append({{channel["id"].toString(), name}, m_channelNames.contains(name)});
+        // Check boxes instead of plain menu entries, which would close the menu after every click.
+        auto *box = new QCheckBox(QString(name).replace('&', "&&"));
+        box->setContentsMargins(8, 4, 8, 4);
+        box->setChecked(m_channels[index].second);
+        connect(box, &QCheckBox::toggled, this, [this, index, name](bool chosen) {
+            m_channels[index].second = chosen;
+            if (chosen)
+                m_channelNames.insert(name);
+            else
+                m_channelNames.remove(name);
+            updateControls();
+        });
+        auto *entry = new QWidgetAction(m_channelMenu);
+        entry->setDefaultWidget(box);
+        m_channelMenu->addAction(entry);
+    }
+}
+
+QList<SalesChannel> MainWindow::chosenChannels() const {
+    QList<SalesChannel> result;
+    for (const auto &[channel, chosen] : m_channels)
+        if (chosen)
+            result << channel;
+    return result;
 }
 
 void MainWindow::showProducts(const QJsonArray &products) {
@@ -427,7 +503,8 @@ void MainWindow::copyProducts() {
     const CopyOptions options{.updateExisting = update,
                               .setActive = m_active->isChecked(),
                               .stockLocationId = m_stock->isChecked() ? m_location->currentData().toString() : QString(),
-                              .stockQuantity = m_quantity->value()};
+                              .stockQuantity = m_quantity->value(),
+                              .channels = chosenChannels()};
     QMessageBox confirm(QMessageBox::Question, "Copy products",
                         "Copy " + plural(m_selected.size(), "product") + " from " + from->name + " to " + to->name + "?",
                         QMessageBox::Cancel, this);
@@ -441,6 +518,11 @@ void MainWindow::copyProducts() {
     if (!options.stockLocationId.isEmpty())
         details += "\n\nEvery variant of a new product gets a stock of " + locale().toString(options.stockQuantity) + " at "
                    + m_location->currentText() + ".";
+    if (!options.channels.isEmpty()) {
+        details += "\n\nThe copied products are published to " + channelNames(options.channels) + ".";
+        if (!options.setActive)
+            details += " Drafts only become available there once you set them as active.";
+    }
     confirm.setInformativeText(details);
     QPushButton *start = confirm.addButton(update ? "Copy and update" : "Copy", QMessageBox::AcceptRole);
     if (update)
@@ -505,7 +587,7 @@ void MainWindow::updateControls() {
     const Store *from = selectedStore(m_from), *to = selectedStore(m_to);
     const bool sameShop = from && to && from->domain == to->domain;
     const bool idle = !m_copying;
-    for (QWidget *w : std::initializer_list<QWidget *>{m_from, m_to, m_swap, m_manage, m_products, m_update, m_active, m_stock})
+    for (QWidget *w : std::initializer_list<QWidget *>{m_from, m_to, m_swap, m_manage, m_products, m_update, m_active, m_stock, m_publish})
         w->setEnabled(idle);
     m_search->setEnabled(idle && from);
     m_reload->setEnabled(idle && from);
@@ -519,10 +601,17 @@ void MainWindow::updateControls() {
     m_locationLabel->setVisible(m_stock->isChecked());
     m_location->setVisible(m_stock->isChecked());
     m_location->setEnabled(idle && m_location->count() > 0);
+    const QList<SalesChannel> channels = chosenChannels();
+    const bool publishReady = !m_publish->isChecked() || !channels.isEmpty();
+    m_channelButton->setVisible(m_publish->isChecked());
+    m_channelButton->setEnabled(idle && !m_channels.isEmpty());
+    m_channelButton->setText(channels.isEmpty() ? "Choose sales channels" : channels.size() > 3 ? plural(channels.size(), "sales channel")
+                                                                                              : channelNames(channels).replace('&', "&&"));
     const bool stockReady = !m_stock->isChecked() || m_location->currentIndex() >= 0;
-    m_copy->setEnabled(idle && from && to && !sameShop && stockReady && !m_selected.isEmpty());
+    m_copy->setEnabled(idle && from && to && !sameShop && stockReady && publishReady && !m_selected.isEmpty());
     m_copy->setText(m_selected.isEmpty() ? "Copy products" : "Copy " + plural(m_selected.size(), "product"));
-    m_copy->setToolTip(sameShop ? "Choose two different stores." : !stockReady ? "Choose the location that receives the stock." : "");
+    m_copy->setToolTip(sameShop ? "Choose two different stores." : !stockReady ? "Choose the location that receives the stock."
+                       : !publishReady ? "Choose the sales channels to publish to." : "");
     m_stop->setVisible(m_copying);
     m_stop->setEnabled(m_copying);
     m_progress->setVisible(m_copying);

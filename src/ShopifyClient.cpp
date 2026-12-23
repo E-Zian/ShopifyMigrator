@@ -29,7 +29,8 @@ QStringList missingScopes(const QJsonObject &shopInfo, const QStringList &needed
     QStringList result;
     for (const QString &scope : needed) {
         const bool viaWrite = scope.startsWith("read_") && scopes.contains("write_" + scope.mid(5));
-        if (!scopes.contains(scope) && !viaWrite)
+        const bool viaOldName = scope == "write_publications" && scopes.contains("write_channels");
+        if (!scopes.contains(scope) && !viaWrite && !viaOldName)
             result << scope;
     }
     return result;

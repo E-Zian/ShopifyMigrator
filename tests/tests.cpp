@@ -235,6 +235,8 @@ private slots:
         const QJsonObject info = json(R"({"currentAppInstallation":{"accessScopes":[{"handle":"write_inventory"},{"handle":"write_files"}]}})");
         QCOMPARE(missingScopes(info, {"read_files", "write_files"}), QStringList());
         QCOMPARE(missingScopes(info, kStockScopes), QStringList{"read_locations"}); // what a real store reported
+        QCOMPARE(missingScopes(info, kPublishScopes), QStringList{"write_publications"});
+        QCOMPARE(missingScopes(json(R"({"currentAppInstallation":{"accessScopes":[{"handle":"write_channels"}]}})"), kPublishScopes), QStringList());
     }
     void cancels() {
         FakeShopify server;
@@ -347,12 +349,12 @@ struct Shops {
     }
 
     void run(const QStringList &handles, bool update = false, const QString &stockLocation = {}, int stock = 0,
-             bool active = false) {
+             bool active = false, const QList<SalesChannel> &channels = {}) {
         QStringList ids;
         for (const QString &h : handles)
             ids << "gid://shopify/Product/" + h;
         ShopifyClient a(fakeStore(from, "Staging"), flag()), b(fakeStore(to, "Production"), flag());
-        ProductCopier copier(a, b, {update, active, stockLocation, stock});
+        ProductCopier copier(a, b, {update, active, stockLocation, stock, channels});
         copier.mediaWaitMs = 0;
         copier.onLog = [this](LogLevel, const QString &t) { log << t; };
         summary = copier.run(ids);
@@ -483,6 +485,38 @@ private slots:
         s.run({"mug"}, true, {}, 0, true);
         QCOMPARE(at(s.to.sent("SetProduct").value(1), "input.status").toString(), "ACTIVE");
         QVERIFY(s.logged("updated and set as active"));
+    }
+    void publishesToChosenChannels() {
+        Shops s;
+        s.to.on["Publish"] = [](const QJsonObject &v) {
+            const bool bad = at(v["input"].toArray().at(0), "publicationId").toString() == "pub-bad";
+            return QJsonObject{{"publishablePublish", QJsonObject{{"userErrors", bad ? QJsonArray{QJsonObject{{"message", "Not allowed"}}} : QJsonArray()}}}};
+        };
+        s.run({"mug"});
+        QVERIFY(s.to.sent("Publish").isEmpty()); // only on request
+        s.run({"mug"}, false, {}, 0, true, {{"pub-bad", "POS"}, {"pub-buy", "Buy Button"}});
+        const auto sent = s.to.sent("Publish");
+        QCOMPARE(sent.size(), 2); // a refused channel does not stop the next one
+        QCOMPARE(sent[1]["id"].toString(), "gid://shopify/Product/new-mug");
+        QCOMPARE(at(sent[1]["input"].toArray().at(0), "publicationId").toString(), "pub-buy");
+        QVERIFY(s.logged("mug: published to Buy Button."));
+        QVERIFY(s.logged("mug: was not published to POS. Not allowed"));
+        QCOMPARE(s.summary.created, 1);
+        QCOMPARE(s.summary.failed, 0);
+
+        // Skipped products are left alone, updated ones are published.
+        s.to.on["FindProduct"] = [](auto &) { return json(R"({"productByIdentifier":{"id":"gid:shopify/Product/1"}})"); };
+        s.to.on["ProductVariants"] = [](auto &) { return FakeShopify::product("variants", FakeShopify::page({})); };
+        s.run({"mug"}, false, {}, 0, false, {{"pub-buy", "Buy Button"}});
+        QCOMPARE(s.to.sent("Publish").size(), 2);
+        s.run({"mug"}, true, {}, 0, false, {{"pub-buy", "Buy Button"}});
+        QCOMPARE(s.to.sent("Publish").size(), 3);
+
+        // A rejected token stops the run and says what is left to do.
+        s.log.clear();
+        s.to.raw["Publish"] = {{401, "{}"}};
+        s.run({"mug"}, true, {}, 0, false, {{"pub-buy", "Buy Button"}});
+        QVERIFY(s.logged("was not published to its sales channels because the copy stopped early"));
     }
     void skipsExistingByDefault() {
         Shops s;
@@ -774,12 +808,23 @@ private slots:
                     return true;
             return false;
         };
+        QCheckBox *publish = nullptr;
+        for (QCheckBox *box : window.findChildren<QCheckBox *>())
+            if (box->text().remove('&') == "Publish to")
+                publish = box;
+        QVERIFY(publish && !publish->isChecked());
+        publish->setChecked(true);
+        QVERIFY(!copy->isEnabled());
+        QTRY_VERIFY(shows("write_publications"));
+        QVERIFY(!copy->isEnabled());
+        publish->setChecked(false);
+        QVERIFY(copy->isEnabled());
         stock->setChecked(true);
         QVERIFY(!copy->isEnabled());
         QTRY_VERIFY(shows("write_inventory, read_locations"));
         QVERIFY(!copy->isEnabled());
         s.to.on["ShopInfo"] = [](auto &) {
-            return json(R"({"shop":{"name":"Fake","currencyCode":"USD"},"currentAppInstallation":{"accessScopes":[{"handle":"write_inventory"},{"handle":"read_locations"}]}})");
+            return json(R"({"shop":{"name":"Fake","currencyCode":"USD"},"currentAppInstallation":{"accessScopes":[{"handle":"write_inventory"},{"handle":"read_locations"},{"handle":"write_publications"}]}})");
         };
         s.to.on["Locations"] = [](auto &) {
             return json(R"({"locations":{"nodes":[{"id":"loc-1","name":"Main hospital"},{"id":"loc-2","name":"Clinic"}],"pageInfo":{"hasNextPage":false}}})");
@@ -802,10 +847,36 @@ private slots:
                 QVERIFY(!box->isChecked()); // drafts by default
                 box->setChecked(true);
             }
+        s.to.on["Channels"] = [](auto &) {
+            return json(R"({"publications":{"nodes":[{"id":"pub-1","name":"Online Store"},{"id":"pub-2","name":"Buy Button"}],"pageInfo":{"hasNextPage":false}}})");
+        };
+        s.to.on["Publish"] = [](auto &) { return json(R"({"publishablePublish":{"userErrors":[]}})"); };
+        publish->setChecked(true);
+        QVERIFY(!copy->isEnabled());
+        const auto channel = [&](const QString &name) {
+            for (QCheckBox *box : window.findChildren<QCheckBox *>())
+                if (box->text() == name)
+                    return box;
+            return static_cast<QCheckBox *>(nullptr);
+        };
+        QTRY_VERIFY(channel("Buy Button"));
+        QVERIFY(!channel("Online Store")->isChecked() && !channel("Buy Button")->isChecked());
+        QVERIFY(!copy->isEnabled()); // no channel chosen yet
+        channel("Buy Button")->setChecked(true);
+        QVERIFY(copy->isEnabled());
+        // The choice is remembered when the list is loaded again, for example for another store.
+        publish->setChecked(false);
+        publish->setChecked(true);
+        QTRY_VERIFY(channel("Buy Button") && channel("Buy Button")->isChecked());
+        QVERIFY(!channel("Online Store")->isChecked() && button(&window, "Buy Button"));
+        button(&window, "Buy Button")->menu()->popup(window.mapToGlobal(QPoint(40, 40)));
+        shot(button(&window, "Buy Button")->menu(), "10-channels");
+        button(&window, "Buy Button")->menu()->close();
         shot(&window, "6-stock");
         QTimer::singleShot(200, [] {
             auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
-            QVERIFY(box && box->informativeText().contains("Clinic") && box->informativeText().contains("set as active"));
+            QVERIFY(box && box->informativeText().contains("Clinic") && box->informativeText().contains("set as active")
+                    && box->informativeText().contains("published to Buy Button"));
             shot(box, "7-stock-confirm");
             for (QAbstractButton *b : box->buttons())
                 if (box->buttonRole(b) == QMessageBox::AcceptRole)
@@ -817,7 +888,10 @@ private slots:
         QCOMPARE(at(s.to.sent("SetProduct").value(3), "input.status").toString(), "ACTIVE");
         QCOMPARE(at(at(s.to.sent("SetProduct").value(3), "input.variants").toArray().at(0)["inventoryQuantities"].toArray().at(0), "locationId").toString(), "loc-2");
         QCOMPARE(at(at(s.to.sent("SetProduct").value(3), "input.variants").toArray().at(0)["inventoryQuantities"].toArray().at(0), "quantity").toInt(), 250);
+        QCOMPARE(s.to.sent("Publish").size(), 2);
+        QCOMPARE(at(s.to.sent("Publish").value(0)["input"].toArray().at(0), "publicationId").toString(), "pub-2");
         stock->setChecked(false);
+        publish->setChecked(false);
 
         // The same store on both sides cannot be copied.
         const auto boxes = window.findChildren<QComboBox *>();
