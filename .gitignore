@@ -14,6 +14,7 @@ CMakeUserPresets.json
 # Saved stores and secrets. The app keeps these in %APPDATA%, so this only guards against copies.
 stores.json
 stores.json.damaged-*
+*.shopifystores
 .env
 .env.*
 

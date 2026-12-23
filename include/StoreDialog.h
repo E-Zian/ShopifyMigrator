@@ -47,6 +47,8 @@ private:
     void refresh(int selectRow);
     void edit(int row); // -1 adds a new store
     void remove(int row);
+    void exportToFile();
+    void importFromFile();
     bool commit(const QList<Store> &stores);
 
     QList<Store> m_stores;

@@ -19,6 +19,14 @@ Custom apps made before 2026 have a permanent `shpat_` token. Choose **Access to
 
 Secrets are encrypted for your Windows account and stored in `%APPDATA%\ShopifyMigrator\stores.json`.
 
+## Move stores to another PC
+
+Open **Manage stores > Export** and save the file, then use **Import** on the other PC.
+
+- With a password, the secrets are included and encrypted. A forgotten password cannot be recovered.
+- Without a password, the secrets are left out and must be entered again after importing.
+- Importing never changes a store that is already in the list (matched by its address).
+
 ## What is copied
 
 Text, SEO, tags, category, options, variants, prices, costs, SKUs, barcodes, weights, customs data, images, videos,

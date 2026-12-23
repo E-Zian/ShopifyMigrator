@@ -20,7 +20,7 @@ add_library(core STATIC
         include/Queries.h)
 target_include_directories(core PUBLIC include)
 target_compile_options(core PRIVATE -Wall -Wextra)
-target_link_libraries(core PUBLIC Qt6::Widgets Qt6::Network crypt32)
+target_link_libraries(core PUBLIC Qt6::Widgets Qt6::Network crypt32 bcrypt)
 
 add_executable(ShopifyMigrator WIN32 src/main.cpp resources/app.rc)
 target_link_libraries(ShopifyMigrator PRIVATE core)

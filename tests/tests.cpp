@@ -1,6 +1,7 @@
 #include "FakeShopify.h"
 #include "MainWindow.h"
 #include "ProductCopier.h"
+#include "StoreDialog.h"
 
 #include <QtTest>
 #include <QtWidgets>
@@ -76,6 +77,93 @@ private slots:
         QString warning;
         QCOMPARE(StoreRepository(file.fileName()).load(&warning).size(), 1);
         QVERIFY(warning.contains("Prod"));
+    }
+    void exportsWithPassword() {
+        const QList<Store> stores = twoStores();
+        const QByteArray content = exportStores(stores, "correct horse");
+        for (const char *hidden : {"topsecret", "Staging", "staging.myshopify.com", "cid"})
+            QVERIFY(!content.contains(hidden));
+        QVERIFY(content != exportStores(stores, "correct horse")); // fresh salt and nonce every time
+        QString error;
+        const QJsonObject file = openStoreFile(content, &error);
+        const QList<Store> loaded = importStores(file, "correct horse", &error);
+        QCOMPARE(error, "");
+        QCOMPARE(loaded.size(), 2);
+        QCOMPARE(loaded[0].name, "Staging");
+        QCOMPARE(loaded[0].clientId, "cid");
+        QCOMPARE(loaded[0].secret, "shpss_topsecret");
+        QCOMPARE(loaded[1].secret, "shpat_topsecret");
+        QVERIFY(loaded[1].auth == Store::Auth::AccessToken);
+        QVERIFY(loaded[0].id != stores[0].id && loaded[0].id != loaded[1].id);
+
+        for (const char *wrong : {"", "Correct horse"}) {
+            error.clear();
+            QVERIFY(importStores(file, wrong, &error).isEmpty());
+            QVERIFY(error.contains("password is wrong"));
+        }
+        for (const char *key : {"salt", "nonce", "tag", "encrypted"}) {
+            QByteArray part = QByteArray::fromBase64(file[key].toString().toLatin1());
+            part[0] = char(part[0] ^ 1);
+            for (const QByteArray &bad : {part, QByteArray()}) {
+                QJsonObject changed = file;
+                changed[key] = QString::fromLatin1(bad.toBase64());
+                error.clear();
+                QVERIFY(importStores(changed, "correct horse", &error).isEmpty());
+                QVERIFY(!error.isEmpty());
+            }
+        }
+    }
+    void exportsWithoutSecrets() {
+        const QByteArray content = exportStores(twoStores(), "");
+        QVERIFY(content.contains("Staging") && !content.contains("topsecret"));
+        QString error;
+        const QJsonObject file = openStoreFile(content, &error);
+        QVERIFY(!file.contains("encrypted"));
+        const QList<Store> loaded = importStores(file, "", &error);
+        QCOMPARE(error, "");
+        QCOMPARE(loaded.size(), 2);
+        QCOMPARE(loaded[0].secret, "");
+        // Saved like this, the next start asks for the secret instead of blaming Windows.
+        QTemporaryDir dir;
+        const StoreRepository repository(dir.filePath("stores.json"));
+        QVERIFY(repository.save(loaded, &error));
+        QString warning;
+        repository.load(&warning);
+        QVERIFY(warning.contains("No secret is saved yet for: Staging, Production") && !warning.contains("Windows"));
+    }
+    void rejectsBadExportFiles() {
+        const auto problem = [](const QByteArray &content) {
+            QString error;
+            const QJsonObject file = openStoreFile(content, &error);
+            if (error.isEmpty() && !importStores(file, "", &error).isEmpty())
+                return QString("accepted");
+            return error;
+        };
+        for (const char *content : {"", "hello", "[]", "{}"})
+            QVERIFY(problem(content).contains("not a Shopify Migrator export"));
+        QVERIFY(problem(R"({"type":"ShopifyMigrator stores","version":2})").contains("different version"));
+        QVERIFY(problem(R"({"type":"ShopifyMigrator stores","version":1})").contains("no stores"));
+        QVERIFY(problem(R"({"type":"ShopifyMigrator stores","version":1,"stores":[{"name":"X","domain":"evil.com"}]})").contains("damaged"));
+        QVERIFY(problem(R"({"type":"ShopifyMigrator stores","version":1,"stores":[{"domain":"a.myshopify.com"}]})").contains("damaged"));
+    }
+    void importKeepsExistingStores() {
+        QList<Store> stores = twoStores();
+        QList<Store> imported = twoStores();
+        imported[0].secret = "other";              // same address: must not replace the saved secret
+        imported[1].domain = "new.myshopify.com";  // new address, but its name is taken
+        QCOMPARE(addMissingStores(stores, imported), 1);
+        QCOMPARE(stores.size(), 3);
+        QCOMPARE(stores[0].secret, "shpss_topsecret");
+        QCOMPARE(stores[2].name, "Production (2)");
+    }
+
+private:
+    static QList<Store> twoStores() {
+        Store a, b;
+        a.id = "1"; a.name = "Staging"; a.domain = "staging.myshopify.com"; a.clientId = "cid"; a.secret = "shpss_topsecret";
+        b.id = "2"; b.name = "Production"; b.domain = "production.myshopify.com"; b.secret = "shpat_topsecret";
+        b.auth = Store::Auth::AccessToken;
+        return {a, b};
     }
 };
 
@@ -760,9 +848,76 @@ private slots:
         QCOMPARE(stores[0].domain, "my-staging.myshopify.com");
         QCOMPARE(stores[0].secret, "hunter2");
     }
+    void exportsAndImports() {
+        QTemporaryDir dir;
+        const QString path = dir.filePath("moved.shopifystores");
+        const StoreRepository here(dir.filePath("here.json")), there(dir.filePath("there.json"));
+        Store a;
+        a.id = "1"; a.name = "Staging"; a.domain = "staging.myshopify.com"; a.clientId = "cid"; a.secret = "hunter2";
+
+        // Answers each window as it appears. Clicks are queued, because most of them open another window.
+        QStringList messages, exportPasswords{"short", "long enough"}, importPasswords{"wrong one", "long enough"};
+        QString start;
+        QTimer robot;
+        connect(&robot, &QTimer::timeout, this, [&] {
+            QWidget *w = QApplication::activeModalWidget();
+            const auto later = [](QDialog *d) { QTimer::singleShot(0, d, &QDialog::accept); };
+            if (auto *files = qobject_cast<QFileDialog *>(w)) {
+                files->findChild<QLineEdit *>("fileNameEdit")->setText(path);
+                later(files);
+            } else if (auto *input = qobject_cast<QInputDialog *>(w)) {
+                QCOMPARE(input->textEchoMode(), QLineEdit::Password);
+                input->setTextValue(importPasswords.takeFirst());
+                later(input);
+            } else if (auto *box = qobject_cast<QMessageBox *>(w)) {
+                messages << box->text();
+                shot(box, QString("9-message-%1").arg(messages.size()));
+                later(box);
+            } else if (w && w->windowTitle() == "Export stores") {
+                if (exportPasswords.size() == 1)
+                    shot(w, "8-export");
+                const QString password = exportPasswords.takeFirst();
+                for (QLineEdit *field : w->findChildren<QLineEdit *>()) {
+                    QCOMPARE(field->echoMode(), QLineEdit::Password);
+                    field->setText(password);
+                }
+                button(w, "Choose")->click(); // "short" is refused, so this window stays
+            } else if (w && w->windowTitle() == "Manage stores") {
+                shot(w, "8-manage-" + start);
+                QTimer::singleShot(0, button(w, start.isEmpty() ? "Close" : start), &QPushButton::click);
+                start.clear();
+            }
+        });
+        robot.start(60);
+
+        start = "Export";
+        StoreDialog first({a}, here, nullptr);
+        first.exec();
+        QCOMPARE(messages.size(), 1);
+        QVERIFY2(messages[0].contains("1 store exported") && messages[0].contains("encrypted"), qPrintable(messages[0]));
+
+        start = "Import";
+        StoreDialog second({}, there, nullptr);
+        QVERIFY(!button(&second, "Export")->isEnabled());
+        second.exec();
+        QCOMPARE(messages.size(), 3);
+        QVERIFY(messages[1].contains("password is wrong"));
+        QCOMPARE(messages[2], "1 store was added.");
+        QString warning;
+        QCOMPARE(there.load(&warning).value(0).secret, "hunter2");
+        QCOMPARE(warning, "");
+
+        importPasswords << "long enough";
+        start = "Import";
+        StoreDialog again(second.stores(), there, nullptr);
+        again.exec();
+        QCOMPARE(again.stores().size(), 1);
+        QVERIFY(messages.last().contains("already in your list"));
+    }
 };
 
 int main(int argc, char *argv[]) {
+    QApplication::setAttribute(Qt::AA_DontUseNativeDialogs); // so the tests can answer the file windows
     QApplication app(argc, argv);
     const QString only = argc > 1 ? argv[1] : "";
     int failed = 0;

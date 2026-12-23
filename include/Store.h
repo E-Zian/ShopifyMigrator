@@ -1,4 +1,5 @@
 #pragma once
+#include <QJsonObject>
 #include <QList>
 #include <QString>
 
@@ -19,6 +20,15 @@ struct Store {
 // Accepts "shop", "shop.myshopify.com" and pasted admin links. Returns "" for anything else,
 // so that a token can only ever be sent to a myshopify.com address.
 QString normalizeDomain(const QString &input);
+
+// The contents of an export file, for moving stores to another PC. With a password everything is encrypted with it,
+// secrets included. Without one the secrets are left out. Empty when Windows could not encrypt it.
+QByteArray exportStores(const QList<Store> &stores, const QString &password);
+// Checks that `bytes` is an export file. It needs a password if the result has "encrypted".
+QJsonObject openStoreFile(const QByteArray &bytes, QString *error);
+QList<Store> importStores(const QJsonObject &file, const QString &password, QString *error);
+// Adds the imported stores whose address is not in the list yet and returns how many that were.
+int addMissingStores(QList<Store> &stores, const QList<Store> &imported);
 
 class StoreRepository {
 public:
