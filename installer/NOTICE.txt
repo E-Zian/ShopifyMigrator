@@ -1,0 +1,9 @@
+Shopify Migrator uses the Qt framework (https://www.qt.io), copyright The Qt Company Ltd. and other contributors,
+under the GNU Lesser General Public License, version 3: https://www.gnu.org/licenses/lgpl-3.0.html
+Qt is included as separate DLL files, which you may replace with your own build. Its source code is available at
+https://download.qt.io/official_releases/qt/
+
+It also includes the GCC and MinGW-w64 runtime libraries. GCC's are under the GNU General Public License, version 3,
+with the GCC Runtime Library Exception: https://www.gnu.org/licenses/gcc-exception-3.1.html
+
+Shopify Migrator is not made or endorsed by Shopify.

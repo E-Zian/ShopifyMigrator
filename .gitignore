@@ -1,0 +1,24 @@
+# Build output
+/cmake-build-*/
+/build/
+/out/
+/dist/
+
+# Editor and personal settings
+/.idea/
+/.vs/
+/.vscode/
+/.claude/settings.local.json
+CMakeUserPresets.json
+
+# Saved stores and secrets. The app keeps these in %APPDATA%, so this only guards against copies.
+stores.json
+stores.json.damaged-*
+.env
+.env.*
+
+# Windows and temporary files
+Thumbs.db
+Desktop.ini
+*.log
+*.tmp

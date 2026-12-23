@@ -1,0 +1,2 @@
+// Qt also uses an icon with this name for the window and the taskbar.
+IDI_ICON1 ICON "app.ico"
