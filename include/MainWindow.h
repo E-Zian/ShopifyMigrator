@@ -52,7 +52,7 @@ private:
     QSpinBox *m_quantity; // per variant
     QComboBox *m_location; // in the target store, receives the stock
     QTreeWidget *m_products;
-    QLabel *m_listStatus, *m_stockStatus, *m_locationLabel, *m_step;
+    QLabel *m_listStatus, *m_selectedCount, *m_stockStatus, *m_locationLabel, *m_step;
     QProgressBar *m_progress;
     QPlainTextEdit *m_log;
 

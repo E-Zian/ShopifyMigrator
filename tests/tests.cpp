@@ -718,8 +718,20 @@ private slots:
         QTRY_VERIFY(list->topLevelItem(1)->icon(0).pixmap(56).toImage().pixelColor(28, 28).red() > 200); // the orange mug
 
         QPushButton *copy = button(&window, "Copy");
+        const auto selected = [&] {
+            for (QLabel *label : window.findChildren<QLabel *>())
+                if (label->isVisible() && label->text().endsWith(" selected"))
+                    return label->text();
+            return QString();
+        };
         QVERIFY(!copy->isEnabled());
+        QCOMPARE(selected(), "0 products selected");
+        button(&window, "Select all")->click();
+        QCOMPARE(selected(), "3 products selected");
+        button(&window, "Clear selection")->click();
+        QCOMPARE(selected(), "0 products selected");
         list->topLevelItem(0)->setCheckState(0, Qt::Checked);
+        QCOMPARE(selected(), "1 product selected");
         QCOMPARE(copy->text(), "Copy 1 product");
         // A selection survives a new search.
         window.findChild<QLineEdit *>()->setText("mug");
@@ -727,6 +739,7 @@ private slots:
         QTRY_COMPARE(list->topLevelItemCount(), 1);
         list->topLevelItem(0)->setCheckState(0, Qt::Checked);
         QCOMPARE(copy->text(), "Copy 2 products");
+        QCOMPARE(selected(), "2 products selected"); // one of them is hidden by the search
         window.findChild<QLineEdit *>()->clear();
         button(&window, "Search")->click();
         QTRY_COMPARE(list->topLevelItemCount(), 3);

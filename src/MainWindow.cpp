@@ -87,11 +87,16 @@ MainWindow::MainWindow(StoreRepository repository) : m_repository(std::move(repo
     m_products->setColumnWidth(Vendor, 160);
 
     m_listStatus = new QLabel;
+    m_selectedCount = new QLabel;
+    m_selectedCount->setStyleSheet("font-weight: bold");
+    m_selectedCount->setToolTip("Includes selected products that the current search does not show.");
     m_more = new QPushButton("&Load more");
     m_selectAll = new QPushButton("Select all s&hown");
     m_clear = new QPushButton("Clear selec&tion");
     auto *listBar = new QHBoxLayout;
     listBar->addWidget(m_listStatus, 1);
+    listBar->addWidget(m_selectedCount);
+    listBar->addSpacing(8);
     listBar->addWidget(m_more);
     listBar->addWidget(m_selectAll);
     listBar->addWidget(m_clear);
@@ -508,6 +513,8 @@ void MainWindow::updateControls() {
     m_more->setEnabled(idle && !m_loading);
     m_selectAll->setEnabled(idle && m_products->topLevelItemCount() > 0);
     m_clear->setEnabled(idle && !m_selected.isEmpty());
+    m_selectedCount->setVisible(from);
+    m_selectedCount->setText(plural(m_selected.size(), "product") + " selected");
     m_quantity->setEnabled(idle && m_stock->isChecked());
     m_locationLabel->setVisible(m_stock->isChecked());
     m_location->setVisible(m_stock->isChecked());
